@@ -1,0 +1,747 @@
+% Отчёт по практической работе № 3 «Сжатие данных без потерь».
+% Компилятор: pdfLaTeX (по умолчанию в Overleaf). Подходит и XeLaTeX/LuaLaTeX,
+% если убрать строки с fontenc и inputenc.
+\documentclass[12pt,a4paper]{article}
+
+\usepackage{cmap}
+\usepackage[T2A]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[english,russian]{babel}
+\usepackage[left=25mm,right=15mm,top=20mm,bottom=20mm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{icomma}
+\usepackage{textcomp}
+\usepackage{indentfirst}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[unicode,hidelinks]{hyperref}
+
+% ---------- данные для титульного листа: заполните ----------
+\newcommand{\University}{Название университета}
+\newcommand{\Department}{Название кафедры}
+\newcommand{\Discipline}{Алгоритмы хранения и сжатия данных}
+\newcommand{\StudentName}{Фамилия Имя Отчество}
+\newcommand{\StudentGroup}{Номер группы}
+\newcommand{\TeacherName}{Фамилия И.\,О.}
+\newcommand{\City}{Город}
+\newcommand{\Year}{2026}
+% -------------------------------------------------------------
+
+\linespread{1.15}
+\setlength{\parskip}{0.3em}
+\setlist{nosep,leftmargin=2em}
+\captionsetup{labelsep=endash}
+\captionsetup[table]{justification=raggedright,singlelinecheck=false}
+
+\newcommand{\col}[1]{\texorpdfstring{\texttt{#1}}{#1}}
+\newcommand{\tms}{\ensuremath{\times}}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\emergencystretch=2em
+
+\definecolor{codebg}{gray}{0.96}
+\definecolor{codekw}{rgb}{0.0,0.0,0.55}
+\definecolor{codecm}{rgb}{0.35,0.45,0.35}
+\definecolor{codestr}{rgb}{0.6,0.1,0.1}
+\lstdefinelanguage{Scala3}{
+  morekeywords={def,val,var,if,then,else,while,do,match,case,return,final,
+    class,object,new,true,false,end,import,package,inline,private,for,yield},
+  sensitive=true,
+  morecomment=[l]{//},
+  morecomment=[s]{/*}{*/},
+  morestring=[b]"
+}
+\lstset{
+  language=Scala3,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecm}\itshape,
+  stringstyle=\color{codestr},
+  backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{gray!40},
+  columns=fullflexible, keepspaces=true,
+  breaklines=true, showstringspaces=false,
+  xleftmargin=0.5em, xrightmargin=0.5em,
+  aboveskip=0.8em, belowskip=0.8em
+}
+\lstdefinestyle{plain}{language={}, basicstyle=\ttfamily\footnotesize}
+
+\begin{document}
+
+% ================================================================
+\begin{titlepage}
+  \centering
+  {\large \University\par}
+  \vspace{0.5em}
+  {\Department\par}
+  \vfill
+  {\Large\bfseries ОТЧЁТ\par}
+  \vspace{0.5em}
+  {\large по практической работе №\,3\par}
+  \vspace{0.3em}
+  {\large по дисциплине «\Discipline»\par}
+  \vspace{1.5em}
+  {\LARGE\bfseries Сжатие структурированных данных\\без потерь\par}
+  \vfill
+  \begin{flushright}
+    \begin{tabular}{@{}l@{}}
+      Выполнила: \StudentName \\
+      Группа: \StudentGroup \\[1em]
+      Преподаватель: \TeacherName
+    \end{tabular}
+  \end{flushright}
+  \vfill
+  {\City, \Year\par}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+% ================================================================
+\section{Постановка задачи}
+
+Нужно изменить формат, спроектированный в практической работе №\,1, убрав требования
+№\,2, №\,3 и №\,4, то есть добавить в формат алгоритм сжатия данных без потерь и
+написать его реализацию без использования библиотек. Затем сравнить степень сжатия:
+\begin{itemize}
+  \item с исходным форматом (работа №\,1);
+  \item с \texttt{xz} (настройки по умолчанию) над исходным форматом;
+  \item с \texttt{xz} над оригинальным датасетом.
+\end{itemize}
+
+Требования работы №\,1 и их статус в этой работе:
+\begin{enumerate}
+  \item нельзя использовать готовые кодеки, форматы и библиотеки --- \textbf{действует};
+  \item нельзя использовать энтропийное кодирование --- \textbf{снято};
+  \item столбцы кодируются независимо --- \textbf{снято};
+  \item строки кодируются независимо --- \textbf{снято}.
+\end{enumerate}
+
+Датасет тот же: \texttt{click\_stream.csv}, 1\,715\,297\,455 байт, 12\,833\,602 строки,
+шесть столбцов: \col{session\_id}, \col{event\_name}, \col{event\_time},
+\col{event\_id}, \col{traffic\_source}, \col{event\_metadata}.
+
+% ================================================================
+\section{Идея решения}
+
+Алгоритм состоит из двух частей.
+\begin{enumerate}
+  \item \textbf{Контекстная модель} для каждого бита выдаёт вероятность того, что он
+        равен нулю. Вероятность зависит от контекста: от предыдущих строк и от других
+        столбцов той же строки.
+  \item \textbf{Арифметический (интервальный) кодер} записывает бит, тратя на него
+        примерно $-\log_2 p$ бит, где $p$ --- предсказанная вероятность этого значения.
+        Хорошо предсказанный бит стоит доли бита, непредсказуемый --- ровно один бит.
+\end{enumerate}
+
+Каждое снятое ограничение используется (таблица~\ref{tab:constraints}).
+
+\begin{table}[H]
+  \centering
+  \caption{Как используются снятые ограничения}
+  \label{tab:constraints}
+  \begin{tabularx}{\textwidth}{l L}
+    \toprule
+    Снятое ограничение & Как используется \\
+    \midrule
+    №\,2, энтропийное кодирование &
+      все поля проходят через адаптивный арифметический кодер \\
+    №\,3, независимость столбцов &
+      \col{event\_name} определяет набор полей \col{event\_metadata} и способ
+      предсказания \col{event\_time}; смена \col{session\_id} влияет на
+      \col{event\_time} и \col{traffic\_source} \\
+    №\,4, независимость строк &
+      вероятности события зависят от двух предыдущих событий сессии; время
+      предсказывается по началу сессии и предыдущему шагу \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+По сравнению с работой №\,1 изменилась и структура файла: вместо блоков с отдельными
+битовыми потоками столбцов теперь один поток арифметического кодера, в который строки
+записываются по очереди. Логическое представление значений осталось прежним: UUID~v4
+как 122 значащих бита, события и слова --- номера в словарях, время --- секунды от
+1970 года и микросекунды.
+
+% ================================================================
+\section{Свойства данных, на которых построена модель}
+
+\begin{itemize}
+  \item Строки одной сессии идут в файле подряд, сессия никогда не повторяется.
+  \item Сессия почти всегда начинается с \texttt{HOMEPAGE}. Дальше строки лежат двумя
+        группами: сначала добавления в корзину (\texttt{ADD\_TO\_CART}), промокод
+        (\texttt{ADD\_PROMO}) и оплата (\texttt{BOOKING}), затем все остальные события.
+  \item В каждой группе время растёт с почти постоянным шагом, и обе группы начинаются
+        от времени первой строки сессии. Отклонение от шага --- единицы процентов.
+  \item Микросекундная часть времени почти всегда совпадает с предыдущей строкой.
+  \item \col{traffic\_source} внутри сессии не меняется.
+  \item Набор полей \col{event\_metadata} однозначно определяется событием.
+  \item \col{event\_id} и \col{session\_id} --- случайные UUID~v4, не сжимаются.
+\end{itemize}
+
+% ================================================================
+\section{Арифметический кодер}
+
+Реализация --- файл \texttt{RangeCoder.scala}. Это двоичный интервальный кодер по
+схеме, применяемой в LZMA.
+
+\subsection{Кодирование одного бита}
+
+Кодер хранит текущий интервал $[\mathit{low},\ \mathit{low}+\mathit{range})$.
+В начале $\mathit{low}=0$, $\mathit{range}=2^{32}-1$. Вероятность нуля хранится как
+15-битное число $p$ (значение 16\,384 означает $1/2$). Для каждого бита:
+\begin{enumerate}
+  \item вычисляется граница $\mathit{bound} = \lfloor \mathit{range} / 2^{15} \rfloor \cdot p$;
+  \item для бита 0 остаётся левая часть: $\mathit{range} = \mathit{bound}$;
+  \item для бита 1 остаётся правая часть: $\mathit{low} = \mathit{low} + \mathit{bound}$,
+        $\mathit{range} = \mathit{range} - \mathit{bound}$;
+  \item вероятность сдвигается к увиденному значению на $1/64$ разницы;
+  \item пока $\mathit{range} < 2^{24}$, старший байт $\mathit{low}$ уходит в файл, а
+        $\mathit{low}$ и $\mathit{range}$ умножаются на 256.
+\end{enumerate}
+
+\begin{lstlisting}
+def bit(probs: Array[Int], i: Int, value: Int): Int =
+  val bound = (range >>> PROB_BITS) * probs(i)
+  if value == 0 then range = bound
+  else
+    low += bound
+    range -= bound
+  adapt(probs, i, value)
+  normalize()
+  value
+
+protected def adapt(probs: Array[Int], i: Int, value: Int): Unit =
+  val p = probs(i)
+  if value == 0 then probs(i) = p + ((PROB_ONE - p) >> ADAPT_SHIFT)
+  else probs(i) = p - (p >> ADAPT_SHIFT)
+\end{lstlisting}
+
+Старший байт $\mathit{low}$ нельзя записать сразу: из-за переноса при сложении он
+может увеличиться на 1. Поэтому он ждёт в переменной \texttt{cache} вместе со
+следующими за ним байтами \texttt{0xFF} (метод \texttt{shiftLow}).
+
+Декодер хранит $\mathit{range}$ и число $\mathit{code}$ --- очередные 4 байта файла
+за вычетом $\mathit{low}$. Он вычисляет ту же границу: если
+$\mathit{code} < \mathit{bound}$, бит равен 0, иначе 1 и
+$\mathit{code} = \mathit{code} - \mathit{bound}$. Вероятности он обновляет так же,
+как кодер, поэтому таблицы вероятностей в файл не записываются.
+
+\subsection{Операции над одним битом}
+
+\begin{table}[H]
+  \centering
+  \caption{Операции кодера}
+  \begin{tabularx}{\textwidth}{l L}
+    \toprule
+    Операция & Что делает \\
+    \midrule
+    \texttt{bit} & один бит с адаптивной вероятностью \\
+    \texttt{tree} & символ из нескольких бит; вероятность каждого бита зависит от уже
+      закодированных старших бит (двоичное дерево) \\
+    \texttt{number} & неотрицательное число: длина в битах (\texttt{tree}, 6 бит),
+      до четырёх бит после старшей единицы (\texttt{tree}), остальные младшие биты
+      без модели \\
+    \texttt{raw} & биты без модели, все значения равновероятны (для UUID) \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{lstlisting}
+def number(m: NumberModel, context: Int, value: Long): Long =
+  val length = tree(m.lengthProbs, context * 64, 6,
+                    64 - java.lang.Long.numberOfLeadingZeros(value))
+  if length <= 1 then return length
+  val tail = length - 1
+  val top = math.min(tail, TOP_BITS)
+  val rest = tail - top
+  val topValue = tree(m.topProbs, length << TOP_BITS, top,
+                      ((value >>> rest) & ((1 << top) - 1)).toInt)
+  val restValue = raw(value & ((1L << rest) - 1), rest)
+  (1L << tail) | (topValue.toLong << rest) | restValue
+\end{lstlisting}
+
+\subsection{Общий интерфейс кодера и декодера}
+
+Классы \texttt{RangeEncoder} и \texttt{RangeDecoder} наследуют \texttt{BitCoder}.
+Каждый метод принимает значение и возвращает значение. Кодер записывает аргумент и
+возвращает его же. Декодер аргумент игнорирует и возвращает прочитанное значение.
+Поэтому модель данных написана один раз и работает в обе стороны: строка вида
+\texttt{r.event = c.tree(..., r.event)} при сжатии читает поле, а при распаковке
+заполняет его. Рассинхронизация кодера и декодера при таком устройстве невозможна.
+
+% ================================================================
+\section{Контекстная модель строки}
+
+Реализация --- файл \texttt{RowModel.scala}, метод \texttt{codeRow}. Столбцы
+кодируются по порядку (таблица~\ref{tab:model}).
+
+\begin{table}[H]
+  \centering
+  \caption{Что кодируется в каждом столбце}
+  \label{tab:model}
+  \begin{tabularx}{\textwidth}{l L L}
+    \toprule
+    Столбец & Что кодируется & Контекст \\
+    \midrule
+    \col{session\_id} & бит «началась новая сессия»; при смене --- 122 бита без модели
+      & два предыдущих события \\
+    \col{event\_name} & номер события, \texttt{tree} на 4 бита
+      & два предыдущих события сессии \\
+    \col{event\_time} & ошибка предсказания в секундах (\texttt{number}); бит
+      «микросекунды изменились» & вид строки и длина шага в битах \\
+    \col{event\_id} & 122 бита без модели & --- \\
+    \col{traffic\_source} & один бит & новая ли сессия и предыдущее значение \\
+    \col{event\_metadata} & только значения полей & своя модель на каждое поле \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Предсказание времени}
+
+Модель помнит время первой строки сессии (\texttt{sessionStart}), время предыдущего
+события группы (\texttt{lastTime}), последний шаг (\texttt{step}) и самый первый шаг
+сессии (\texttt{firstStep}). Предсказание:
+\begin{itemize}
+  \item первая строка сессии: начало предыдущей сессии;
+  \item остальные строки: $\texttt{lastTime} + \texttt{step}$;
+  \item при переходе ко второй группе событий: \texttt{lastTime} возвращается к
+        \texttt{sessionStart}, а \texttt{step} --- к \texttt{firstStep}.
+\end{itemize}
+
+Кодируется только ошибка предсказания, приведённая к неотрицательному числу
+преобразованием zigzag ($0,-1,1,-2,\ldots \to 0,1,2,3,\ldots$). Ошибка пропорциональна
+шагу, поэтому длина шага в битах входит в контекст.
+
+\begin{lstlisting}
+var kind = 0
+var predicted = sessionStart
+var stepSize = 0
+if !newSession then
+  val firstGroupEvent =
+    r.event == ADD_TO_CART || r.event == ADD_PROMO || r.event == BOOKING
+  if group == 0 && !firstGroupEvent then startSecondGroup()
+  if r.event == BOOKING then kind = 1
+  else if lastTime == sessionStart then kind = 2
+  else kind = 3
+  predicted = lastTime + step
+  stepSize = math.min(31, 64 - java.lang.Long.numberOfLeadingZeros(step))
+
+val error = c.number(timeModel, kind * 32 + stepSize,
+                     zigzag(r.seconds - predicted))
+r.seconds = predicted + unzigzag(error)
+\end{lstlisting}
+
+В среднем на время уходит 12,3 бита на строку вместо 21,2 в работе №\,1.
+
+\subsection{Метаданные}
+
+Событие однозначно задаёт набор полей, поэтому тег формы из работы №\,1 больше не
+хранится:
+\begin{itemize}
+  \item \texttt{ADD\_TO\_CART} --- три числа: \texttt{product\_id}, \texttt{quantity},
+        \texttt{item\_price} (\texttt{number});
+  \item \texttt{SEARCH} --- номер ключевого слова в словаре из 23 слов (\texttt{tree}, 5 бит);
+  \item \texttt{BOOKING} --- статус оплаты, один бит;
+  \item \texttt{ADD\_PROMO} --- номер промокода (\texttt{tree}, 3 бита) и сумма (\texttt{number});
+  \item остальные события --- поле пустое, ничего не пишется.
+\end{itemize}
+
+\subsection{Нестандартные строки}
+
+Кодировщик разбирает строку в объект \texttt{Row}, собирает её обратно в текст и
+сравнивает с оригиналом. Если байты совпали, строка кодируется моделью. Если нет
+(заголовок CSV, неизвестное слово, UUID не версии 4 и т.\,п.), строка сохраняется
+побайтно: длина и байты через \texttt{tree} на 8 бит. Это гарантирует побайтное
+восстановление любого входного файла. В датасете такая строка одна --- заголовок.
+
+\subsection{Структура файла}
+
+\begin{lstlisting}[style=plain]
+"CSTREAM3"                                   8 bytes
+one arithmetic-coded stream:
+  for each line:
+    line kind (regular / raw / end)
+    regular: session_id, event_name, event_time, event_id,
+             traffic_source, event_metadata
+    raw:     length and bytes of the line
+  after kind "end": 1 bit - does the file end with a newline
+\end{lstlisting}
+
+% ================================================================
+\section{Пример кодирования и декодирования}
+
+Все числа в этом разделе получены трассировкой реальной программы на файле из
+заголовка и первых пяти строк датасета (756 байт). Сжатый файл занимает 213 байт.
+
+\begin{lstlisting}[style=plain]
+session_id,event_name,event_time,event_id,traffic_source,event_metadata
+fb0abf9e-fd1a-44dd-b5c0-2834d5a4b81c,HOMEPAGE,2019-09-06T15:54:32.821085Z,9c4388c4-c95b-4678-b5ca-e9cbc0734109,MOBILE,
+fb0abf9e-fd1a-44dd-b5c0-2834d5a4b81c,SCROLL,2019-09-06T16:03:57.821085Z,4690e1f5-3f99-42d3-84a5-22c4c4d8500a,MOBILE,
+7d440441-e67a-4d36-b324-80ffd636d166,HOMEPAGE,2019-09-01T12:05:10.322763Z,88aeaeb5-ec98-4859-852c-8abb483faf31,MOBILE,
+7d440441-e67a-4d36-b324-80ffd636d166,ADD_TO_CART,2019-09-01T12:06:33.322763Z,934e306e-ecc6-472f-9ccb-12c8536910a2,MOBILE,"{'product_id': 15315, 'quantity': 4, 'item_price': 313529}"
+7d440441-e67a-4d36-b324-80ffd636d166,BOOKING,2019-09-01T12:15:29.425431Z,9f4767a1-40fa-4c9c-9524-dfad18634d56,MOBILE,{'payment_status': 'Success'}
+\end{lstlisting}
+
+Заголовок не разбирается как обычная строка и сохраняется побайтно (492 бита).
+Дальше строки данных нумеруются с 1.
+
+\subsection{Шаг 1: разбор строк}
+
+Метод \texttt{RowText.parse} превращает текст в числа (таблица~\ref{tab:parsed}).
+Номера событий: \texttt{HOMEPAGE}~=~0, \texttt{ADD\_TO\_CART}~=~1, \texttt{BOOKING}~=~3,
+\texttt{SCROLL}~=~6. Источник \texttt{MOBILE}~=~0. UUID превращается в два числа на
+60 и 62 бита (в таблице не показаны).
+
+\begin{table}[H]
+  \centering
+  \caption{Разобранные строки}
+  \label{tab:parsed}
+  \begin{tabular}{c c r r c l}
+    \toprule
+    Строка & Событие & Секунды & Микросек. & Источник & Метаданные \\
+    \midrule
+    1 & 0 & 1\,567\,785\,272 & 821\,085 & 0 & --- \\
+    2 & 6 & 1\,567\,785\,837 & 821\,085 & 0 & --- \\
+    3 & 0 & 1\,567\,339\,510 & 322\,763 & 0 & --- \\
+    4 & 1 & 1\,567\,339\,593 & 322\,763 & 0 & 15\,315; 4; 313\,529 \\
+    5 & 3 & 1\,567\,340\,129 & 425\,431 & 0 & 0 (\texttt{Success}) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Шаг 2: что модель отправляет в кодер}
+
+\paragraph{Предсказание времени.} В таблице~\ref{tab:time} показано, как из времени
+получается небольшое число.
+
+\begin{table}[H]
+  \centering
+  \caption{Предсказание времени для пяти строк}
+  \label{tab:time}
+  \begin{tabularx}{\textwidth}{c L r r r}
+    \toprule
+    Строка & Откуда предсказание & Предсказано & Ошибка & Zigzag \\
+    \midrule
+    1 & первая строка файла, предыдущей сессии нет & 0 & 1\,567\,785\,272 & 3\,135\,570\,544 \\
+    2 & начало сессии + шаг 0 (шага ещё не было) & 1\,567\,785\,272 & 565 & 1\,130 \\
+    3 & новая сессия: начало предыдущей & 1\,567\,785\,272 & $-445\,762$ & 891\,523 \\
+    4 & начало сессии + шаг 0 & 1\,567\,339\,510 & 83 & 166 \\
+    5 & предыдущее событие + шаг 83 & 1\,567\,339\,676 & 453 & 906 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{Строка 2 целиком.} Строка
+\texttt{...,SCROLL,2019-09-06T16:03:57.821085Z,...,MOBILE,} превращается в такую
+последовательность вызовов кодера:
+
+\begin{table}[H]
+  \centering
+  \caption{Кодирование строки 2}
+  \begin{tabularx}{\textwidth}{l L l r}
+    \toprule
+    Поле & Что кодируется & Биты & Стоимость \\
+    \midrule
+    тип строки & обычная & \texttt{0} & 1,00 \\
+    \col{session\_id} & сессия не изменилась, UUID не пишется & \texttt{0} & 1,00 \\
+    \col{event\_name} & 6 (\texttt{SCROLL}), \texttt{tree} на 4 бита & \texttt{0110} & 4,00 \\
+    \col{event\_time} & длина числа 1130 --- 11 бит & \texttt{001011} & 6,00 \\
+                      & 4 бита после старшей единицы & \texttt{0001} & 4,00 \\
+                      & остальные 6 бит без модели & \texttt{101010} & 6,00 \\
+                      & микросекунды не изменились & \texttt{0} & 1,00 \\
+    \col{event\_id} & 60 + 62 бита без модели & --- & 122,00 \\
+    \col{traffic\_source} & 0 (\texttt{MOBILE}) & \texttt{0} & 1,00 \\
+    \col{event\_metadata} & у \texttt{SCROLL} полей нет & --- & 0,00 \\
+    \midrule
+    \textbf{всего} & & & \textbf{146,00} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Проверка времени: $1130 = 10001101010_2$. После старшей единицы идут биты
+\texttt{0001101010}: первые четыре (\texttt{0001}) кодируются деревом, оставшиеся
+шесть (\texttt{101010}~=~42) --- без модели.
+
+В исходном тексте эта строка занимает 116 байт (928 бит), в сжатом виде --- 146 бит.
+Из них 122 бита --- случайный \col{event\_id}.
+
+\paragraph{Метаданные строки 4.} Текст
+\texttt{\textquotedbl\{\textquotesingle product\_id\textquotesingle: 15315, \textquotesingle quantity\textquotesingle: 4, \textquotesingle item\_price\textquotesingle: 313529\}\textquotedbl} (60 байт)
+кодируется тремя числами:
+
+\begin{table}[H]
+  \centering
+  \caption{Кодирование метаданных строки 4}
+  \begin{tabular}{l r l c c c r}
+    \toprule
+    Поле & Значение & Двоичная запись & Длина & Дерево & Без модели & Бит \\
+    \midrule
+    \texttt{product\_id} & 15\,315 & \texttt{11101111010011} & 14 & \texttt{1101} & 9 бит & 19 \\
+    \texttt{quantity} & 4 & \texttt{100} & 3 & \texttt{00} & 0 бит & 8 \\
+    \texttt{item\_price} & 313\,529 & \texttt{1001100100010111001} & 19 & \texttt{0011} & 14 бит & 24 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Итого 51 бит вместо 480. Шаблон текста и названия полей не хранятся совсем: их
+восстанавливает декодер по номеру события.
+
+\subsection{Шаг 3: работа арифметического кодера}
+
+Первые шесть бит потока относятся к заголовку: бит~1 «строка не обычная», бит~0
+«строка сырая, а не конец файла», затем начало длины заголовка (71~байт).
+Все вероятности пока равны $1/2$ ($p = 16\,384$). Состояние кодера после каждого
+бита показано в таблице~\ref{tab:enc}.
+
+\begin{table}[H]
+  \centering
+  \caption{Кодер: первые шесть бит}
+  \label{tab:enc}
+  \begin{tabular}{c c r r r}
+    \toprule
+    Шаг & Бит & \textit{bound} & \textit{low} после & \textit{range} после \\
+    \midrule
+    --- & --- & --- & 0 & 4\,294\,967\,295 \\
+    1 & 1 & 2\,147\,467\,264 & 2\,147\,467\,264 & 2\,147\,500\,031 \\
+    2 & 0 & 1\,073\,741\,824 & 2\,147\,467\,264 & 1\,073\,741\,824 \\
+    3 & 0 & 536\,870\,912 & 2\,147\,467\,264 & 536\,870\,912 \\
+    4 & 0 & 268\,435\,456 & 2\,147\,467\,264 & 268\,435\,456 \\
+    5 & 0 & 134\,217\,728 & 2\,147\,467\,264 & 134\,217\,728 \\
+    6 & 1 & 67\,108\,864 & 2\,214\,576\,128 & 67\,108\,864 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+На шаге 1: $\mathit{bound} = \lfloor 4\,294\,967\,295 / 32\,768 \rfloor \cdot 16\,384
+= 131\,071 \cdot 16\,384 = 2\,147\,467\,264$. Бит равен 1, поэтому $\mathit{low}$
+увеличивается на $\mathit{bound}$, а $\mathit{range}$ уменьшается на $\mathit{bound}$.
+На шаге 2 бит равен 0: $\mathit{low}$ не меняется, $\mathit{range}$ становится равным
+$\mathit{bound}$. При вероятности $1/2$ интервал каждый раз сужается вдвое, то есть
+бит стоит ровно один бит.
+
+После каждого бита вероятность обновляется. Например, вероятность «строка обычная»:
+\[
+  16\,384 \xrightarrow{\ \text{бит 1}\ } 16\,384 - \lfloor 16\,384/64 \rfloor = 16\,128
+  \xrightarrow{\ \text{бит 0}\ } 16\,128 + \lfloor (32\,768-16\,128)/64 \rfloor = 16\,388 .
+\]
+С каждой обычной строкой она растёт, и к концу файла этот бит стоит почти ноль.
+
+Начало получившегося файла:
+\begin{lstlisting}[style=plain]
+43 53 54 52 45 41 4d 33   00 87 1d 8d 98 69 0b af 92 f5 be 39 ...
+C  S  T  R  E  A  M  3    arithmetic coder stream
+\end{lstlisting}
+
+\subsection{Шаг 4: декодирование}
+
+\paragraph{Арифметический декодер.} Первый байт потока всегда равен нулю. Следующие
+четыре байта \texttt{87 1d 8d 98} дают начальное значение
+$\mathit{code} = 2\,266\,860\,952$. Декодер считает те же границы, что и кодер, и
+сравнивает с ними $\mathit{code}$ (таблица~\ref{tab:dec}).
+
+\begin{table}[H]
+  \centering
+  \caption{Декодер: первые шесть бит}
+  \label{tab:dec}
+  \begin{tabular}{c r r c c r}
+    \toprule
+    Шаг & \textit{code} & \textit{bound} & Сравнение & Бит & \textit{code} после \\
+    \midrule
+    1 & 2\,266\,860\,952 & 2\,147\,467\,264 & $\ge$ & 1 & 119\,393\,688 \\
+    2 & 119\,393\,688 & 1\,073\,741\,824 & $<$ & 0 & 119\,393\,688 \\
+    3 & 119\,393\,688 & 536\,870\,912 & $<$ & 0 & 119\,393\,688 \\
+    4 & 119\,393\,688 & 268\,435\,456 & $<$ & 0 & 119\,393\,688 \\
+    5 & 119\,393\,688 & 134\,217\,728 & $<$ & 0 & 119\,393\,688 \\
+    6 & 119\,393\,688 & 67\,108\,864 & $\ge$ & 1 & 52\,284\,824 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Получена та же последовательность \texttt{1, 0, 0, 0, 0, 1}, что была закодирована.
+
+\paragraph{Восстановление строки 2.} К этому моменту декодер уже восстановил строку 1
+и помнит: сессия \texttt{fb0abf9e-...}, предыдущее событие \texttt{HOMEPAGE}, начало
+сессии 1\,567\,785\,272, шаг 0, микросекунды 821\,085, источник \texttt{MOBILE}.
+Тот же метод \texttt{codeRow} выполняется в обратную сторону:
+\begin{enumerate}
+  \item тип строки: бит \texttt{0} --- обычная;
+  \item \col{session\_id}: бит \texttt{0} --- сессия прежняя, берётся из памяти:
+        \texttt{fb0abf9e-fd1a-44dd-b5c0-2834d5a4b81c};
+  \item \col{event\_name}: дерево даёт биты \texttt{0110}~=~6 --- \texttt{SCROLL};
+  \item \col{event\_time}: длина \texttt{001011}~=~11 бит, затем \texttt{0001} и
+        \texttt{101010}; число $10001101010_2 = 1130$; обратный zigzag даёт $+565$;
+        предсказание такое же, как у кодера: $1\,567\,785\,272 + 0$; время
+        $= 1\,567\,785\,837$, то есть \texttt{2019-09-06T16:03:57};
+  \item микросекунды: бит \texttt{0} --- прежние, \texttt{821085};
+  \item \col{event\_id}: 122 бита читаются без модели, в них вставляются постоянные
+        биты версии и варианта: \texttt{4690e1f5-3f99-42d3-84a5-22c4c4d8500a};
+  \item \col{traffic\_source}: бит \texttt{0} --- \texttt{MOBILE};
+  \item \col{event\_metadata}: у \texttt{SCROLL} полей нет, ничего не читается.
+\end{enumerate}
+
+Метод \texttt{RowText.render} собирает из этих значений текст:
+\begin{lstlisting}[style=plain]
+fb0abf9e-fd1a-44dd-b5c0-2834d5a4b81c,SCROLL,2019-09-06T16:03:57.821085Z,4690e1f5-3f99-42d3-84a5-22c4c4d8500a,MOBILE,
+\end{lstlisting}
+Он побайтно совпадает с исходной строкой.
+
+\subsection{Стоимость строк до и после обучения модели}
+
+В примере из пяти строк модель ещё ничего не знает, все вероятности равны $1/2$.
+Чтобы показать эффект адаптации, те же пять строк были закодированы после 400~тысяч
+других строк датасета (таблица~\ref{tab:trained}).
+
+\begin{table}[H]
+  \centering
+  \caption{Стоимость полей в битах: необученная модель / после 400 тыс. строк}
+  \label{tab:trained}
+  \begin{tabular}{c l r r r r}
+    \toprule
+    Строка & Событие & \col{event\_name} & \col{event\_time} & \col{traffic\_source} & \col{event\_metadata} \\
+    \midrule
+    1 & \texttt{HOMEPAGE} & 4,00 / 0,01 & 58,00 / 59,28 & 1,00 / 0,11 & --- \\
+    2 & \texttt{SCROLL} & 4,00 / 8,18 & 17,00 / 13,59 & 1,00 / 0,00 & --- \\
+    3 & \texttt{HOMEPAGE} & 3,91 / 0,02 & 46,00 / 44,68 & 0,98 / 0,11 & --- \\
+    4 & \texttt{ADD\_TO\_CART} & 4,00 / 0,05 & 13,91 / 14,00 & 0,98 / 0,00 & 51,00 / 40,73 \\
+    5 & \texttt{BOOKING} & 4,00 / 1,06 & 36,05 / 42,93 & 0,96 / 0,00 & 1,00 / 0,00 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Обученная модель знает, что сессия начинается с \texttt{HOMEPAGE} (0,01 бита вместо 4),
+что источник внутри сессии не меняется (0,00 бита) и что оплата обычно успешна
+(0,00 бита). Редкое событие стоит дороже: \texttt{SCROLL} сразу после
+\texttt{HOMEPAGE} встречается редко и обошёлся в 8,18 бита. Время этих пяти строк
+почти не подешевело: первые события сессии предсказываются хуже всего, выигрыш
+по времени получается на длинных сессиях с установившимся шагом. \col{event\_id}
+в обоих случаях стоит ровно 122 бита.
+
+% ================================================================
+\section{Реализация}
+
+Язык --- Scala~3, только стандартная библиотека (потоки \texttt{java.io}).
+
+\begin{table}[H]
+  \centering
+  \caption{Файлы проекта}
+  \begin{tabularx}{\textwidth}{l L}
+    \toprule
+    Файл & Содержимое \\
+    \midrule
+    \texttt{RangeCoder.scala} & арифметический кодер и декодер, операции
+      \texttt{tree}, \texttt{number}, \texttt{raw} \\
+    \texttt{RowModel.scala} & контекстная модель строки \\
+    \texttt{Row.scala} & класс \texttt{Row} (поля строки) и \texttt{RowText}
+      (разбор CSV и обратная сборка) \\
+    \texttt{Codec.scala} & чтение файла по строкам, \texttt{Encoder}, \texttt{Decoder} \\
+    \texttt{Schema.scala} & словари, функции календаря, zigzag \\
+    \texttt{Main.scala} & команды \texttt{encode}, \texttt{decode}, \texttt{verify},
+      \texttt{roundtrip} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Запуск из корня проекта:
+\begin{lstlisting}[style=plain]
+./run3.sh roundtrip src/main/scala/lab1/click_stream.csv /tmp
+./run3.sh encode  in.csv  out.bin
+./run3.sh decode  out.bin back.csv
+./run3.sh verify  in.csv  back.csv
+./compare3.sh src/main/scala/lab1/click_stream.csv \
+              src/main/scala/lab1/click_stream.csv.bin \
+              /tmp/click_stream.csv.lab3.bin
+\end{lstlisting}
+
+% ================================================================
+\section{Результаты}
+
+\subsection{Сравнение степени сжатия}
+
+\begin{table}[H]
+  \centering
+  \caption{Размер и коэффициент сжатия}
+  \begin{tabular}{l r r}
+    \toprule
+    Вариант & Байт & Коэффициент \\
+    \midrule
+    исходный CSV & 1\,715\,297\,455 & 1,000 \\
+    \texttt{xz} над исходным CSV & 380\,474\,192 & 4,508 \\
+    формат работы №\,1 & 266\,940\,093 & 6,426 \\
+    \texttt{xz} над форматом работы №\,1 & 261\,911\,420 & 6,549 \\
+    \textbf{формат работы №\,3} & \textbf{243\,018\,436} & \textbf{7,058} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Новый формат:
+\begin{itemize}
+  \item на 9,0\,\% меньше формата работы №\,1;
+  \item на 7,2\,\% меньше, чем \texttt{xz} над форматом работы №\,1;
+  \item на 36,1\,\% меньше, чем \texttt{xz} над исходным CSV.
+\end{itemize}
+На строку уходит 151,5 бита вместо 166,4 в работе №\,1 и 1069,3 в исходном тексте.
+
+\texttt{xz} запускался с настройками по умолчанию (\texttt{xz -c файл | wc -c}),
+версия XZ~Utils~5.4.5.
+
+\subsection{Распределение по столбцам}
+
+\begin{table}[H]
+  \centering
+  \caption{Размер столбцов в работах №\,1 и №\,3}
+  \begin{tabular}{l r r r r}
+    \toprule
+    Столбец & Работа №\,1, байт & Работа №\,3, байт & Изменение & Бит/строку \\
+    \midrule
+    \col{event\_id} & 195\,712\,480 & 195\,712\,436 & 0\,\% & 122,00 \\
+    \col{event\_time} & 34\,035\,576 & 19\,705\,526 & $-42$\,\% & 12,28 \\
+    \col{session\_id} & 14\,663\,821 & 14\,203\,458 & $-3$\,\% & 8,85 \\
+    \col{event\_metadata} & 14\,505\,495 & 9\,908\,355 & $-32$\,\% & 6,18 \\
+    \col{event\_name} & 6\,416\,850 & 3\,430\,911 & $-47$\,\% & 2,14 \\
+    \col{traffic\_source} & 1\,604\,250 & 57\,676 & $-96$\,\% & 0,04 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\col{event\_id} --- 12,8~млн случайных UUID~v4 по 122 значащих бита. Они не сжимаются
+никаким алгоритмом и занимают 80,5\,\% результата. По этой же причине \texttt{xz}
+уменьшает формат работы №\,1 всего на 1,9\,\%. \col{session\_id} --- тоже случайные
+UUID, 895~тысяч штук. Все остальные столбцы вместе уменьшились с 56,6 до 33,1~Мбайт,
+то есть на 41\,\%.
+
+\subsection{Скорость и корректность}
+
+Сжатие всего файла занимает около 21~с, распаковка --- около 11~с (один поток).
+Распакованный файл побайтно совпадает с исходным, \texttt{sha256} обоих файлов:
+\begin{lstlisting}[style=plain]
+942b34c4c407104066e7761cb1def10c407341847bc9e833534ed247afece4d1
+\end{lstlisting}
+
+Дополнительно проверено побайтное восстановление пустого файла, файла из одного
+перевода строки, файла без завершающего перевода строки и файла со строками, не
+подходящими под схему (неверная дата, UUID не версии~4, неизвестное ключевое слово,
+случайные байты).
+
+% ================================================================
+\section{Выводы}
+
+\begin{enumerate}
+  \item В формат работы №\,1 добавлен собственный алгоритм сжатия без потерь:
+        контекстное моделирование и адаптивный двоичный арифметический кодер.
+        Библиотеки и готовые кодеки не используются.
+  \item Коэффициент сжатия вырос с 6,426 до 7,058. Результат лучше, чем у \texttt{xz}
+        над форматом работы №\,1 (6,549) и над исходным CSV (4,508).
+  \item Основной выигрыш дали зависимости между строками и столбцами: предсказание
+        времени по шагу внутри сессии ($-42$\,\%), контекст из двух предыдущих событий
+        ($-47$\,\%), вывод формы метаданных из события ($-32$\,\%).
+  \item Общий выигрыш ограничен столбцом \col{event\_id}: случайные идентификаторы
+        занимают 80\,\% файла и не сжимаются.
+\end{enumerate}
+
+\end{document}
